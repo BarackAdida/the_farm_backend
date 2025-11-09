@@ -236,3 +236,42 @@ class Profit(db.Model):
             'include_expenses': self.include_expenses,
             'include_transport': self.include_transport
         }
+class News(db.Model):
+    __tablename__ = "news"
+
+    id = db.Column(db.Integer, primary_key=True)
+    title = db.Column(db.String(255), nullable=False)
+    content = db.Column(db.Text, nullable=False)
+    category = db.Column(db.String(50), default="other")  # urgent, updates, other
+    creator_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    is_solved = db.Column(db.Boolean, default=False)
+
+    creator = db.relationship("User", backref="created_news")
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "title": self.title,
+            "content": self.content,
+            "category": self.category,
+            "creator_id": self.creator_id,
+            "creator_name": self.creator.username,
+            "created_at": self.created_at.isoformat(),
+            "is_solved": self.is_solved,
+        }
+
+
+class NewsRecipient(db.Model):
+    __tablename__ = "news_recipient"
+
+    id = db.Column(db.Integer, primary_key=True)
+    news_id = db.Column(db.Integer, db.ForeignKey("news.id"), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+    is_read = db.Column(db.Boolean, default=False)
+    is_deleted = db.Column(db.Boolean, default=False)
+
+    news = db.relationship("News", backref="recipients")
+    user = db.relationship("User", backref="received_news")
+
+    __table_args__ = (db.UniqueConstraint("news_id", "user_id", name="unique_news_user"),)

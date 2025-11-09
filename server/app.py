@@ -2,7 +2,7 @@ from flask import Flask, request, jsonify
 from extensions import db, bcrypt, migrate, mail
 from config import Config
 from dotenv import load_dotenv
-from models import User, Batch, EggProduction, Sales, Expenses, EmployeeData, Profit, Stock, VaccinationInfo, VaccinationSchedule, FeedRecord
+from models import User, Batch, EggProduction, Sales, Expenses, EmployeeData, Profit, Stock, VaccinationInfo, VaccinationSchedule, FeedRecord, News, NewsRecipient
 from profits_util import generate_profit_record
 from datetime import datetime, timedelta, timezone, date
 from sqlalchemy import func
@@ -130,6 +130,77 @@ def create_app():
             "access_token": access_token,
             "role": user.role
         }), 200
+        
+    @app.route("/newuser", methods=["POST"])
+    def newuser():
+        data = request.get_json()
+        role = data.get("role")
+        username = data.get("username").strip().lower()
+        email = data.get("email").strip().lower()
+        phone_number = data.get("phone_number").strip()
+        password = data.get("password")
+        admin_code = data.get("admin_code")
+
+        existing_user = User.query.filter(
+            (User.username == username)
+            | (User.email == email)
+            | (User.phone_number == phone_number)
+        ).first()
+
+        if existing_user:
+            if existing_user.username == username:
+                return jsonify({"message": "Username already exists"}), 400
+            elif existing_user.email == email:
+                return jsonify({"message": "Email already exists"}), 400
+            elif existing_user.phone_number == phone_number:
+                return jsonify({"message": "Phone number already exists"}), 400
+
+        new_user = User(
+            role=role,
+            username=username,
+            email=email,
+            phone_number=phone_number,
+            password=bcrypt.generate_password_hash(password).decode("utf-8"),
+        )
+        db.session.add(new_user)
+        db.session.commit()
+        
+        try:
+            msg = Message(
+                subject="Welcome to Golden-Yolk",
+                recipients =[email],
+                body=f"Hello {username}, \n\nYour account has been created successfully!\n\nWelcome aboard 🚀"
+            )
+            mail.send(msg)
+        except Exception as e:
+            print("Email sending failed:", e)
+
+        return jsonify({"message": f"{role.capitalize()} account created successfully, A confirmation email has been sent!"}), 201
+    
+    @app.route("/userupdate/<int:id>", methods=["PATCH", "DELETE"])
+    def new_user(id):
+        
+        user = db.session.get(User, id)
+        if not user:
+            return jsonify({"message": "No user of that ID!"})
+        
+        if request.method == "PATCH":
+            data = request.get_json()
+            
+            for field in ["role", "username", "email", "phone_number", "password"]:
+                if field in data:
+                    value = data[field]
+                
+                setattr(user, field, value)
+            
+            db.session.commit()
+            return jsonify({"message": "User details updated successfully"})
+        
+        if request.method == "DELETE":
+            db.session.delete(user)
+            db.session.commit()
+            return jsonify({"message": "User deleted successfully!"})
+        
 
     @app.route("/batch", methods=["POST", "GET"])
     def batch():
@@ -897,6 +968,92 @@ def create_app():
             db.session.delete(feed)
             db.session.commit()
             return jsonify({"message": "Feed deleted succesfully!"}), 200
+
+    @app.route("/postnews", methods=["POST"])
+    def post_news():
+        data = request.get_json()
+        title = data.get("title")
+        content = data.get("content")
+        category = data.get("category", "other")
+        creator_id = data.get("creator_id")
+
+        creator = db.session.get(User, creator_id)
+        if not creator:
+            return jsonify({"message": "Invalid creator ID"}), 404
+
+        news = News(
+            title=title,
+            content=content,
+            category=category,
+            creator_id=creator_id
+        )
+        db.session.add(news)
+        db.session.commit()
+
+        users = User.query.all()
+        for user in users:
+            db.session.add(NewsRecipient(news_id=news.id, user_id=user.id))
+        db.session.commit()
+
+        for user in users:
+            try:
+                msg = Message(
+                subject=f"New {category.capitalize()} News: {title}",
+                recipients=[user.email],
+                body=f"Hello {user.username},\n\n{content}\n\nPosted by {creator.username} on {news.created_at.strftime('%Y-%m-%d %H:%M')}\n\nVisit the site to view more."
+                )
+                mail.send(msg)
+            except Exception as e:
+                print(f"Email failed for {user.email}: {e}")
+
+        return jsonify({"message": "News posted and emails sent successfully"}), 201
+
+    @app.route("/news/<int:user_id>", methods=["GET"])
+    def get_news(user_id):
+        news_items = (
+            db.session.query(News)
+            .join(NewsRecipient)
+            .filter(NewsRecipient.user_id == user_id, NewsRecipient.is_deleted == False)
+            .all()
+        )
+        return jsonify([n.to_dict() for n in news_items]), 200
+
+    @app.route("/news/<int:news_id>/read/<int:user_id>", methods=["PATCH"])
+    def mark_read(news_id, user_id):
+        record = NewsRecipient.query.filter_by(news_id=news_id, user_id=user_id).first()
+        if not record:
+            return jsonify({"message": "News or user not found"}), 404
+
+        record.is_read = True
+        record.is_deleted = True
+        db.session.commit()
+        return jsonify({"message": "News marked as read and removed for this user"}), 200
+
+    @app.route("/news/<int:news_id>/solve/<int:admin_id>", methods=["PATCH"])
+    def mark_solved(news_id, admin_id):
+        admin = db.session.get(User, admin_id)
+        if not admin or admin.role != "admin":
+            return jsonify({"message": "Only admin can mark as solved"}), 403
+
+        news = db.session.get(News, news_id)
+        if not news:
+            return jsonify({"message": "News not found"}), 404
+
+        news.is_solved = True
+        db.session.commit()
+        return jsonify({"message": "News marked as solved"}), 200
+
+
+    @app.route("/news/<int:news_id>/delete/<int:user_id>", methods=["DELETE"])
+    def delete_news_for_user(news_id, user_id):
+        record = NewsRecipient.query.filter_by(news_id=news_id, user_id=user_id).first()
+        if not record:
+            return jsonify({"message": "News or user not found"}), 404
+
+        record.is_deleted = True
+        db.session.commit()
+        return jsonify({"message": "News deleted for this user"}), 200
+
    
     return app
 
